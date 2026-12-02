@@ -4,6 +4,11 @@
 from odoo import _, api, fields, models
 from odoo.exceptions import AccessError, ValidationError
 
+from odoo.addons.base.models.ir_model import MODULE_UNINSTALL_FLAG
+
+_DECA_UNINSTALL_KEY = "l10n_es_deca_oca_uninstall"
+_DECA_UNINSTALL_TOKEN = object()
+
 
 class IrAttachment(models.Model):
     _inherit = "ir.attachment"
@@ -80,10 +85,27 @@ class IrAttachment(models.Model):
             raise AccessError(_("DeCA file provenance can only be set on generation."))
         return super().write(vals)
 
-    def unlink(self):
+    @api.ondelete(at_uninstall=True)
+    def _unlink_except_issued_deca_with_transfer(self):
+        if (
+            self.env.context.get(MODULE_UNINSTALL_FLAG)
+            and self.env.context.get(_DECA_UNINSTALL_KEY) is _DECA_UNINSTALL_TOKEN
+        ):
+            return
         sources = self.sudo().mapped("deca_source_id")
         if sources and self.env["stock.picking"].sudo().browse(sources).exists():
             raise AccessError(
                 _("Issued DeCA files cannot be deleted while their transfer exists.")
             )
-        return super().unlink()
+
+
+class IrModelData(models.Model):
+    _inherit = "ir.model.data"
+
+    @api.model
+    def _module_data_uninstall(self, modules_to_remove):
+        if not self.env.is_system():
+            return super()._module_data_uninstall(modules_to_remove)
+        # Only native, authorized cleanup may bypass issued DeCA protection.
+        uninstall = self.with_context(**{_DECA_UNINSTALL_KEY: _DECA_UNINSTALL_TOKEN})
+        return super(IrModelData, uninstall)._module_data_uninstall(modules_to_remove)

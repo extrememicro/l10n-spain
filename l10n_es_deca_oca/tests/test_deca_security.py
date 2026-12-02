@@ -8,6 +8,8 @@ from odoo.tests import tagged
 from odoo.tests.common import HttpCase
 from odoo.tools import mute_logger
 
+from odoo.addons.base.models.ir_model import MODULE_UNINSTALL_FLAG
+
 from .common import DecaCommon
 
 
@@ -32,6 +34,44 @@ class TestDecaSecurity(DecaCommon, HttpCase):
             attachment.with_user(self.stock_user).write({"raw": b"forged"})
         with self.assertRaises(AccessError):
             attachment.sudo().unlink()
+
+    def test_issued_file_native_uninstall_cleanup(self):
+        self._pdf()
+        attachment = self.picking.deca_attachment_id
+        model_data = self.env["ir.model.data"]
+        module = "_test_l10n_es_deca_oca_uninstall_cleanup"
+        self.assertFalse(self.env["ir.module.module"].search([("name", "=", module)]))
+        self.assertFalse(model_data.search([("module", "=", module)]))
+        xmlid = model_data.create(
+            {
+                "module": module,
+                "name": "issued_deca",
+                "model": "ir.attachment",
+                "res_id": attachment.id,
+            }
+        )
+        message = r"^Issued DeCA files cannot be deleted while their transfer exists\.$"
+        for context in (
+            {},
+            {MODULE_UNINSTALL_FLAG: True},
+            {MODULE_UNINSTALL_FLAG: True, "l10n_es_deca_oca_uninstall": True},
+        ):
+            with self.subTest(context=context), self.assertRaisesRegex(
+                AccessError, message
+            ):
+                attachment.with_user(self.stock_user).with_context(**context).unlink()
+        with self.assertRaisesRegex(
+            AccessError, "Administrator access is required to uninstall a module"
+        ):
+            model_data.with_user(self.stock_user)._module_data_uninstall([module])
+        self.assertTrue(xmlid.exists())
+        self.assertTrue(attachment.exists())
+
+        model_data._module_data_uninstall([module])
+
+        self.assertFalse(attachment.exists())
+        self.assertFalse(xmlid.exists())
+        self.assertTrue(self.picking.exists())
 
     def test_provenance_and_generation_fields(self):
         picking = self.picking.with_user(self.stock_user)
